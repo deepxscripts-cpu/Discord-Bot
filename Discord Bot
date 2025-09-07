@@ -1,0 +1,214 @@
+import discord
+from discord.ext import commands
+import random
+import os
+import json
+
+# ---------------- CONFIG ----------------
+intents = discord.Intents.default()
+bot = commands.Bot(command_prefix="!", intents=intents)
+
+BALANCE_FILE = "balances.json"
+MAX_BALANCE = 2500
+MIN_BET = 0.1
+START_BALANCE = 1000
+
+
+# ---------------- STORAGE HELPERS ----------------
+def load_balances():
+    if os.path.exists(BALANCE_FILE):
+        with open(BALANCE_FILE, "r") as f:
+            return json.load(f)
+    return {}
+
+def save_balances():
+    with open(BALANCE_FILE, "w") as f:
+        json.dump(balances, f)
+
+balances = load_balances()
+
+
+# ---------------- BALANCE HELPERS ----------------
+def get_balance(user_id: int) -> float:
+    return balances.get(str(user_id), START_BALANCE)
+
+def update_balance(user_id: int, amount: float):
+    uid = str(user_id)
+    new_balance = get_balance(user_id) + amount
+    if new_balance > MAX_BALANCE:
+        new_balance = MAX_BALANCE
+    elif new_balance < 0:
+        new_balance = 0
+    balances[uid] = round(new_balance, 2)
+    save_balances()
+
+
+# ---------------- RNG HELPERS ----------------
+def rigged_win(bet: float) -> bool:
+    """Return True if player wins, False if loses, based on bet amount."""
+    if bet > 2:
+        # High bets = 80% chance to lose
+        return random.random() < 0.20
+    else:
+        # Normal bets = 60% chance to win
+        return random.random() < 0.60
+
+
+# ---------------- EVENTS ----------------
+@bot.event
+async def on_ready():
+    print(f"✅ Logged in as {bot.user}")
+
+
+# ---------------- USER COMMANDS ----------------
+@bot.slash_command(name="balance", description="Check your balance")
+async def balance(ctx):
+    bal = get_balance(ctx.author.id)
+    await ctx.respond(f"💰 {ctx.author.mention}, your balance is **{bal} coins**.")
+
+
+# ---------------- COINFLIP ----------------
+@bot.slash_command(name="coinflip", description="Bet on a coinflip")
+async def coinflip(ctx, bet: float):
+    bal = get_balance(ctx.author.id)
+    if bal <= 0:
+        return await ctx.respond("❌ You have no coins left. Ask an admin to refill your balance.")
+    if bet < MIN_BET:
+        return await ctx.respond(f"❌ Minimum bet is {MIN_BET} coins.")
+    if bet > bal:
+        return await ctx.respond("❌ You don't have enough coins.")
+
+    result = random.choice(["heads", "tails"])
+    if rigged_win(bet):
+        update_balance(ctx.author.id, bet)
+        msg = f"🪙 Coin landed on **{result}**! You win **+{bet}** 🎉"
+    else:
+        update_balance(ctx.author.id, -bet)
+        msg = f"🪙 Coin landed on **{result}**! You lost **-{bet}** 💸"
+
+    msg += f"\n💰 Balance: {get_balance(ctx.author.id)}"
+    await ctx.respond(msg)
+
+
+# ---------------- BLACKJACK ----------------
+@bot.slash_command(name="blackjack", description="Play Blackjack")
+async def blackjack(ctx, bet: float):
+    bal = get_balance(ctx.author.id)
+    if bal <= 0:
+        return await ctx.respond("❌ You have no coins left. Ask an admin to refill your balance.")
+    if bet < MIN_BET:
+        return await ctx.respond(f"❌ Minimum bet is {MIN_BET} coins.")
+    if bet > bal:
+        return await ctx.respond("❌ You don't have enough coins.")
+
+    if rigged_win(bet):
+        update_balance(ctx.author.id, bet)
+        return await ctx.respond(f"♠️ Blackjack! You win **+{bet}** 🎉\n💰 Balance: {get_balance(ctx.author.id)}")
+    else:
+        update_balance(ctx.author.id, -bet)
+        return await ctx.respond(f"♠️ Dealer wins... You lost **-{bet}** 💸\n💰 Balance: {get_balance(ctx.author.id)}")
+
+
+# ---------------- MINES (3 bombs, 2 diamonds) ----------------
+@bot.slash_command(name="mines", description="Play Mines game")
+async def mines(ctx, bet: float):
+    bal = get_balance(ctx.author.id)
+    if bal <= 0:
+        return await ctx.respond("❌ You have no coins left. Ask an admin to refill your balance.")
+    if bet < MIN_BET:
+        return await ctx.respond(f"❌ Minimum bet is {MIN_BET} coins.")
+    if bet > bal:
+        return await ctx.respond("❌ You don't have enough coins.")
+
+    tiles = ["💎", "💎", "💣", "💣", "💣"]
+    random.shuffle(tiles)
+    revealed = []
+
+    class MinesView(discord.ui.View):
+        def __init__(self):
+            super().__init__(timeout=60)
+            for i in range(5):
+                self.add_item(self.MineButton(i))
+
+        class MineButton(discord.ui.Button):
+            def __init__(self, index):
+                super().__init__(label=f"Tile {index+1}", style=discord.ButtonStyle.secondary)
+                self.index = index
+
+            async def callback(self, interaction):
+                choice = tiles[self.index]
+
+                # Even diamonds can be losses if RNG says so
+                if choice == "💣" or not rigged_win(bet):
+                    update_balance(ctx.author.id, -bet)
+                    await interaction.response.edit_message(
+                        content=f"💣 You hit a mine (or bad luck)! Lost **-{bet}**\n💰 Balance: {get_balance(ctx.author.id)}",
+                        view=None
+                    )
+                    self.view.stop()
+                else:
+                    revealed.append(self.index)
+                    update_balance(ctx.author.id, bet)
+                    await interaction.response.edit_message(
+                        content=f"💎 You found a diamond! Won **+{bet}**\nRevealed: {revealed}\n💰 Balance: {get_balance(ctx.author.id)}",
+                        view=self.view
+                    )
+
+    await ctx.respond("💣 Pick a tile:", view=MinesView())
+
+
+# ---------------- CHANCES ----------------
+@bot.slash_command(name="chances", description="Random chance multiplier")
+async def chances(ctx, bet: float):
+    bal = get_balance(ctx.author.id)
+    if bal <= 0:
+        return await ctx.respond("❌ You have no coins left. Ask an admin to refill your balance.")
+    if bet < MIN_BET:
+        return await ctx.respond(f"❌ Minimum bet is {MIN_BET} coins.")
+    if bet > bal:
+        return await ctx.respond("❌ You don't have enough coins.")
+
+    if rigged_win(bet):
+        multiplier = random.choice([2, 3, 5])
+        winnings = bet * multiplier
+        update_balance(ctx.author.id, winnings)
+        msg = f"🎯 You got lucky! Multiplier x{multiplier}, won **+{winnings}**"
+    else:
+        update_balance(ctx.author.id, -bet)
+        msg = f"🎯 Bad luck! You lost **-{bet}**"
+
+    msg += f"\n💰 Balance: {get_balance(ctx.author.id)}"
+    await ctx.respond(msg)
+
+
+# ---------------- ADMIN COMMANDS ----------------
+@bot.slash_command(name="addcoins", description="Admin: Add coins to a user")
+@commands.has_permissions(administrator=True)
+async def addcoins(ctx, member: discord.Member, amount: float):
+    if amount <= 0:
+        return await ctx.respond("❌ Amount must be greater than 0.")
+    update_balance(member.id, amount)
+    await ctx.respond(f"✅ Added **{amount} coins** to {member.mention}. New balance: {get_balance(member.id)}")
+
+@bot.slash_command(name="removecoins", description="Admin: Remove coins from a user")
+@commands.has_permissions(administrator=True)
+async def removecoins(ctx, member: discord.Member, amount: float):
+    if amount <= 0:
+        return await ctx.respond("❌ Amount must be greater than 0.")
+    update_balance(member.id, -amount)
+    await ctx.respond(f"✅ Removed **{amount} coins** from {member.mention}. New balance: {get_balance(member.id)}")
+
+@bot.slash_command(name="setcoins", description="Admin: Set exact coins for a user")
+@commands.has_permissions(administrator=True)
+async def setcoins(ctx, member: discord.Member, amount: float):
+    if amount < 0:
+        return await ctx.respond("❌ Balance cannot be negative.")
+    if amount > MAX_BALANCE:
+        amount = MAX_BALANCE
+    balances[str(member.id)] = round(amount, 2)
+    save_balances()
+    await ctx.respond(f"✅ Set {member.mention}'s balance to **{amount} coins**")
+
+
+# ---------------- RUN BOT ----------------
+bot.run(os.getenv("TOKEN"))  # Store your bot token in Railway/Replit secrets as TOKEN
